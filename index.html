@@ -478,7 +478,10 @@
   async function getPin(pin) {
     const url = `${BLYNK_API}/get?token=${authToken}&${pin}`;
     const r   = await fetch(url);
-    if (!r.ok) throw new Error(`HTTP ${r.status} (${pin})`);
+    if (!r.ok) {
+      const errorText = await r.text();
+      throw new Error(`HTTP ${r.status} (${pin}): ${errorText.trim()}`);
+    }
     const text = await r.text();
     try {
       const j = JSON.parse(text);
@@ -493,10 +496,27 @@
                   "V10","V11","V12","V13","V14","V15",
                   "V20","V21","V22"];
     try {
-      const vals = await Promise.all(pins.map(p => getPin(p)));
+      const results = await Promise.allSettled(pins.map(p => getPin(p)));
       const d = {};
-      pins.forEach((p, i) => d[p] = vals[i]);
+      let errors = [];
+      pins.forEach((p, i) => {
+        const res = results[i];
+        if (res.status === "fulfilled") {
+          d[p] = res.value;
+        } else {
+          d[p] = null;
+          errors.push(res.reason.message);
+        }
+      });
+
       updateUI(d);
+
+      if (errors.length === pins.length) {
+        // Semua request gagal
+        throw new Error(errors[0]);
+      } else if (errors.length > 0) {
+        console.warn("⚠️ Beberapa virtual pin gagal di-fetch (mungkin belum dibuat di Blynk console):", errors);
+      }
       setOnline(true);
     } catch(e) {
       setOnline(false, e.message);
@@ -608,8 +628,10 @@
       ? "Online — Blynk"
       : "Offline" + (errMsg ? " — " + errMsg : "");
     if (!ok && errMsg) {
-      if (errMsg.includes("401") || errMsg.includes("400"))
-        console.warn("⚠️ Token tidak valid. Cek auth token di Blynk.");
+      if (errMsg.includes("401"))
+        console.warn("⚠️ Token tidak valid (401 Unauthorized). Cek auth token di Blynk.");
+      else if (errMsg.includes("400"))
+        console.warn("⚠️ Server Blynk menolak request (400 Bad Request). Kemungkinan token salah, datastream belum dibuat, atau salah region server.");
       else if (errMsg.includes("fetch") || errMsg.includes("Failed"))
         console.warn("⚠️ Tidak bisa akses blynk.cloud. Coba buka dari web server (bukan file://).");
     }
